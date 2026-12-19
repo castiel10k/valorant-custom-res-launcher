@@ -1,37 +1,35 @@
-Write-Host "==============================="
-Write-Host "Enable All Monitors"
-Write-Host "==============================="
-Write-Host ""
+# Enable all monitors and set the display back to its normal resolution (restore_resolution in config.ini, native by default).
+# No terminal window: starts valorant_launcher.py through pythonw, which shows its own window.
+Set-Location -LiteralPath $PSScriptRoot
 
-# Check for admin rights
-$identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = New-Object Security.Principal.WindowsPrincipal($identity)
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Host "Requesting administrator privileges..."
-    Start-Process -FilePath powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
-    exit
-}
-
-Write-Host "Checking if VALORANT is running..."
-if (Get-Process -Name "VALORANT-Win64-Shipping" -ErrorAction SilentlyContinue) {
-    Write-Host ""
-    Write-Host "VALORANT is currently running!"
-    Write-Host "Monitors will only be enabled when VALORANT is NOT running."
-} else {
-    Write-Host "VALORANT is NOT running."
-    Write-Host ""
-
-    Write-Host "Checking for disabled monitors..."
-    $disabled = Get-PnpDevice -Class Monitor | Where-Object { $_.Status -eq 'Error' }
-    if ($disabled) {
-        Write-Host "Found disabled monitors. Enabling..."
-        $disabled | Enable-PnpDevice -Confirm:$false
-        Write-Host ""
-        Write-Host "Success! Monitors have been enabled."
-    } else {
-        Write-Host "All monitors are already enabled."
+# hide the console this script was started in (only when it belongs to us)
+try {
+    Add-Type -Namespace VL -Name Win -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+'@
+    $cmdLine = [Environment]::CommandLine
+    $hwnd = [VL.Win]::GetConsoleWindow()
+    if ($hwnd -ne [IntPtr]::Zero -and $cmdLine -match '\.ps1' -and $cmdLine -notmatch '-NoExit' -and
+        [VL.Win]::GetConsoleProcessList((New-Object 'uint32[]' 4), 4) -eq 1) {
+        [void][VL.Win]::ShowWindow($hwnd, 0)
     }
+} catch { }
+
+function Test-Cmd([string]$Name) { [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
+
+$launcher = Join-Path $PSScriptRoot 'valorant_launcher.py'
+$pre = @()
+if     (Test-Cmd 'pyw')     { $exe = 'pyw'; $pre = @('-3') }
+elseif (Test-Cmd 'pythonw') { $exe = 'pythonw' }
+elseif (Test-Cmd 'py')      { $exe = 'py'; $pre = @('-3') }
+elseif (Test-Cmd 'python')  { $exe = 'python' }
+else {
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show("Python was not found. Install Python 3 and tick 'Add to PATH'.", 'VALORANT launcher', 'OK', 'Error')
+    exit 1
 }
 
-Write-Host ""
-Read-Host "Press Enter to close"
+$list = @($pre) + @("`"$launcher`"") + @('--enable-all')
+Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $PSScriptRoot

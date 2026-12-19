@@ -15,21 +15,40 @@ Automates pre-launch setup for VALORANT: patches config files for all accounts, 
 
 ## Usage
 
+Right-click `run.ps1` > *Run with PowerShell* (or run `.\run.ps1`). It opens a small **GUI menu**; every entry starts through `pythonw`, so no terminal window is shown. The menu offers: launch fullscreen or windowed (one button each), **Enable all monitors + restore resolution**, the config maker (GUI), unlock the config files, and *Create desktop shortcut*.
+
+Starting a `.ps1` always opens PowerShell's console for a split second. For none at all, use the menu's **Create desktop shortcut** once and start the menu from that shortcut.
+
+You can also skip the menu:
+
 ```
-python valorant_launcher.py
+.\run.ps1 -Run fullscreen        # or: windowed, enable-all, config, unlock
+pythonw valorant_launcher.py     # asks fullscreen / windowed in a small window
 ```
 
 The script will request UAC elevation if not already running as admin. Place `config.ini` in the same folder as the script.
 
+Progress is shown in a small window that closes by itself when everything worked. If something goes wrong the window stays open with the error. Everything is also written to `launcher.log` next to the script (so errors are never lost under `pythonw`). Running `python valorant_launcher.py` works too; the console it opens is hidden.
+
 ---
 
 ## What it does
+
+**Fullscreen**
 
 1. Patches `GameUserSettings.ini` for every account (auto-detected from the Valorant config folder, or the list in the config) — forces exclusive fullscreen, sets resolution, disables letterbox, and locks the file read-only so Valorant can't overwrite it on launch
 2. Changes the Windows display resolution and refresh rate
 3. Disables all monitors via Device Manager
 4. Waits 10 seconds (`delay_after_disable` + `delay_before_launch` from the optional `[timing]` section, 3 + 7 by default)
 5. Launches Valorant via RiotClientServices
+
+**Windowed**
+
+1. Enables every disabled monitor and waits until the display is back
+2. Sets the display back to its normal resolution if it isn't running it already (see `restore_resolution`, **native** by default)
+3. Patches `GameUserSettings.ini` for windowed mode, centered on the monitor, and launches Valorant
+
+**Enable all monitors** (`run.ps1` menu, `enable-all.ps1`, or `--enable-all`) does steps 1 and 2 on their own. The same enable + restore step also runs if a fullscreen launch fails after the monitors were disabled. Nothing is enabled while VALORANT is running.
 
 ---
 
@@ -42,7 +61,7 @@ python config_maker.py          # GUI
 python config_maker.py --tui    # terminal wizard
 ```
 
-Run it with your monitors **enabled**. Pick the monitor you play on and it fills in `monitor_index`, `monitor_config_id` and `monitor_device_id` (from Windows), lists the resolutions and refresh rates the driver offers, finds the Riot Client and your accounts. **Show example resolutions** lists ready-made resolutions that meet the 1.45 ratio and marks which ones your driver offers (double-click one to use it; in the terminal wizard type `?` at the resolution prompt). **How to add this resolution** gives step-by-step instructions (NVIDIA / AMD control panel, or CRU) for the selected monitor, with your exact numbers and a rough pixel-clock estimate; the tool does not change driver settings itself. **Import from GameUserSettings.ini** copies the monitor ID, monitor index and resolution from an existing account config. The previous `config.ini` is kept as `config.ini.bak`, and optional keys you already had (`windowed_*`, `display_device`, `[timing]`) are preserved.
+Run it with your monitors **enabled** (use *Enable all monitors* in the `run.ps1` menu first if needed). Pick the monitor you play on and it fills in `monitor_index`, `monitor_config_id` and `monitor_device_id` (from Windows), lists the resolutions and refresh rates the driver offers, finds the Riot Client and your accounts. **Show example resolutions** lists ready-made resolutions that meet the 1.45 ratio and marks which ones your driver offers (double-click one to use it; in the terminal wizard type `?` at the resolution prompt). **How to add this resolution** gives step-by-step instructions (NVIDIA / AMD control panel, or CRU) for the selected monitor, with your exact numbers and a rough pixel-clock estimate; the tool does not change driver settings itself. **Restore when enabling** sets `restore_resolution` (native / off / a fixed resolution) and shows what *native* is for the selected monitor; in the terminal wizard it is the last display question. **Import from GameUserSettings.ini** copies the monitor ID, monitor index and resolution from an existing account config. The previous `config.ini` is kept as `config.ini.bak`, and optional keys you already had (`windowed_*`, `display_device`, `[timing]`) are preserved.
 
 ---
 
@@ -58,6 +77,7 @@ The ratio `width / height` must be **≥ 1.45** (e.g. 1440/993 = 1.450, 1568/108
 | `resolution_height` | Target height in pixels, e.g. `1440`, `1080`, `993`. |
 | `refresh_rate` | Hz, e.g. `60`, `144`, `360`, `600`. Matched to the nearest listed rate within 2 Hz (Windows lists 599.94 Hz as 599/600). If the resolution isn't offered at that rate, the **highest available rate** for the resolution is used instead. |
 | `on_mode_failure` | Optional. `abort` (default): if the resolution/refresh change fails, stop *before* disabling monitors. `continue`: disable monitors and launch anyway. |
+| `restore_resolution` | Optional. The mode the display is set back to when the launcher enables the monitors, if it isn't already running it. `native` (default): the monitor's native resolution at the highest refresh rate the driver offers for it; the native resolution is read from the monitor's EDID (`monitor_device_id` helps to find the right one), and if that isn't possible the largest resolution offered is used. `off`: leave the display alone. `1920x1080` or `1920x1080@240`: a fixed mode (without `@Hz` the highest rate offered). Only the monitor from this config is touched. Set it in the config maker (GUI / terminal) or by hand. |
 | `monitor_index` | Zero-based monitor index. `0` = primary, `1` = second monitor, etc. |
 | `monitor_device_id` | Windows device instance path for your monitor (see below) |
 | `monitor_config_id` | Monitor ID written into the Valorant config (see below) |
@@ -130,4 +150,5 @@ valorant_config_dir = %LocalAppData%\VALORANT\Saved\Config
 
 - Config files are locked **read-only** after being patched. The script automatically unlocks them before each run, so re-running always works.
 - If a key like `FullscreenMode` is missing from an account's config (e.g. the account has never launched the game), the script appends it to the file rather than skipping it.
+- Nothing needs a terminal: output goes to the progress window and `launcher.log`. `launcher.log` is overwritten on every run.
 - If the Riot Client is not found at the configured path, the script will print an error and skip the launch step.

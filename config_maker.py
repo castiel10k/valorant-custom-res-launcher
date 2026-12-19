@@ -9,7 +9,10 @@ Riot Client path and your accounts. Values can also be imported from an
 existing VALORANT GameUserSettings.ini. Writes config.ini next to this file
 (the old one is kept as config.ini.bak).
 
-Run it while your monitors are ENABLED (run enable-all.ps1 first if needed).
+Run it while your monitors are ENABLED (use "Enable all monitors" in run.ps1 first if needed).
+
+It also sets restore_resolution: what the display is set back to when the launcher
+enables the monitors again (native by default).
 """
 import argparse
 import configparser
@@ -20,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+import traceback
 
 import valorant_launcher as vl      # reuses the display-enumeration code
 
@@ -31,7 +35,7 @@ DTD_MAX_MHZ = 655.35     # largest pixel clock a standard EDID detailed timing c
 BASE_FIELDS = ("resolution_width", "resolution_height", "refresh_rate", "monitor_index",
                "monitor_device_id", "monitor_config_id", "riot_client_exe", "valorant_config_dir")
 OPTIONAL_DISPLAY = ("display_device", "on_mode_failure", "windowed_width", "windowed_height",
-                    "windowed_offset_y", "windowed_pos_x", "windowed_pos_y")
+                    "windowed_offset_y", "windowed_pos_x", "windowed_pos_y", "restore_resolution")
 # (width, height) pairs with width/height >= MIN_RATIO; widths are the smallest valid
 # (even) width for each height. Anything wider also works.
 EXAMPLE_RESOLUTIONS = [
@@ -180,6 +184,35 @@ def rate_status(mon, width, height, hz):
     if abs(pick - hz) <= vl.REFRESH_TOLERANCE:
         return f"Offered: {listed} Hz.  {hz} Hz will be applied as {pick} Hz."
     return f"Offered: {listed} Hz.  {hz} Hz is not offered; the launcher will use {pick} Hz."
+
+
+def restore_status(mon, value, instance_path=""):
+    """Human-readable note on what restore_resolution = value will do for this monitor."""
+    try:
+        kind, w, h, hz = vl.parse_restore(value)
+    except ValueError as e:
+        return str(e)
+    if kind == "off":
+        return "The display mode is left as is when the monitors are enabled."
+    if kind == "native":
+        nat = vl.detect_native_mode(mon["modes"], mon["code"], instance_path)
+        if not nat:
+            return "The native mode could not be detected for this display."
+        return f"Native here: {nat[0]}x{nat[1]} @ {nat[2]} Hz (from {nat[3]})."
+    rates = rates_for(mon, w, h)
+    if not rates:
+        return f"The driver does not offer {w}x{h} on this display."
+    pick = vl.pick_refresh_rate(rates, hz) if hz else max(rates)
+    return f"The display will be set back to {w}x{h} @ {pick} Hz."
+
+
+def set_restore(extras, value):
+    """native (the default) is not written to config.ini; anything else is."""
+    value = (value or "").strip()
+    if value.lower() in ("", "native", "default"):
+        extras.pop("restore_resolution", None)
+    else:
+        extras["restore_resolution"] = value
 
 
 _pnp_cache = {}
@@ -337,6 +370,10 @@ def validate(v):
             nums[key] = int(str(v[key]).strip())
         except ValueError:
             errors.append(f"{key} must be a whole number")
+    try:
+        vl.parse_restore(v["extras"].get("restore_resolution", "native"))
+    except ValueError as e:
+        errors.append(str(e))
     if not v["monitor_config_id"].strip():
         errors.append("monitor_config_id is empty (pick a monitor or import from GameUserSettings)")
     if not v["riot_client_exe"].strip():
@@ -385,7 +422,7 @@ def ask_yes(prompt, default=True):
 def run_tui():
     monitors = detect_monitors()
     if not monitors:
-        print("X No displays found. If your monitors are disabled, run enable-all.ps1 first.")
+        print("X No displays found. If your monitors are disabled, use \"Enable all monitors\" in run.ps1 first.")
         return 1
     ex = load_existing()
     config_dir = ex["valorant_config_dir"] or DEFAULT_CONFIG_DIR
@@ -461,6 +498,18 @@ def run_tui():
         if ask_yes("  Show how to add this mode to the driver?", False):
             print("\n" + custom_res_help(mon, width, height, int(hz)) + "\n")
 
+    print(f"\n  {restore_status(mon, 'native', v['monitor_device_id'])}")
+    while True:
+        rv = ask("After enabling the monitors, set the display to (native / off / WxH[@Hz])",
+                 ex["extras"].get("restore_resolution", "native"))
+        try:
+            vl.parse_restore(rv)
+            break
+        except ValueError as e:
+            print(f"  {e}")
+    set_restore(v["extras"], rv)
+    print(f"  {restore_status(mon, rv, v['monitor_device_id'])}")
+
     v["riot_client_exe"] = ask("\nRiot Client path", ex["riot_client_exe"] or find_riot_client())
     v["valorant_config_dir"] = ask("VALORANT config folder", config_dir)
 
@@ -505,7 +554,7 @@ def run_gui():
         root.withdraw()
         messagebox.showerror("No displays found",
                              "No attached displays were found.\n"
-                             "If your monitors are disabled, run enable-all.ps1 first.")
+                             "If your monitors are disabled, use 'Enable all monitors' in run.ps1 first.")
         return 1
 
     root = tk.Tk()
@@ -523,6 +572,8 @@ def run_gui():
     mon_var, res_var = tk.StringVar(), tk.StringVar()
     status = tk.StringVar()
     rate_note = tk.StringVar()
+    restore_var = tk.StringVar(value=ex["extras"].get("restore_resolution", "native"))
+    restore_note = tk.StringVar()
     state = {"mon": monitors[0], "accounts": scan_accounts(var["valorant_config_dir"].get())}
 
     def current_ints():
@@ -537,6 +588,10 @@ def run_gui():
         rate_note.set(rate_status(state["mon"], *nums) if nums else "")
         if nums:
             rate_box["values"] = [str(r) for r in rates_for(state["mon"], nums[0], nums[1])]
+
+    def refresh_restore_note(*_):
+        restore_note.set(restore_status(state["mon"], restore_var.get(),
+                                        var["monitor_device_id"].get()))
 
     def select_monitor(mon, keep_ids=False):
         state["mon"] = mon
@@ -557,7 +612,9 @@ def run_gui():
                               int(var["resolution_height"].get() or 0))
             var["refresh_rate"].set(str(max(rates)) if rates else "60")
         pin_text.set(f"Pin display_device = {mon['device']}")
+        restore_box["values"] = ["native", "off"] + [f"{w}x{h}" for (w, h) in resolutions_for(mon)]
         refresh_rate_note()
+        refresh_restore_note()
 
     def on_monitor_pick(_=None):
         select_monitor(monitors[mon_box.current()])
@@ -684,6 +741,7 @@ def run_gui():
     def save():
         v = {k: var[k].get().strip() for k in BASE_FIELDS}
         v["extras"] = dict(ex["extras"])
+        set_restore(v["extras"], restore_var.get())
         if pin_device.get():
             v["extras"]["display_device"] = state["mon"]["device"]
         else:
@@ -744,6 +802,14 @@ def run_gui():
         row=3, column=0, columnspan=2, sticky="w", **pad)
     for key in ("resolution_width", "resolution_height", "refresh_rate"):
         var[key].trace_add("write", refresh_rate_note)
+    ttk.Label(g, text="Restore when enabling").grid(row=4, column=0, sticky="w", **pad)
+    restore_box = ttk.Combobox(g, textvariable=restore_var, width=14)
+    restore_box.grid(row=4, column=1, sticky="w", **pad)
+    ttk.Label(g, text="native (default) / off / WxH[@Hz]", foreground="#555").grid(
+        row=4, column=2, sticky="w", **pad)
+    ttk.Label(g, textvariable=restore_note, wraplength=520, foreground="#555").grid(
+        row=5, column=0, columnspan=3, sticky="w", **pad)
+    restore_var.trace_add("write", refresh_restore_note)
 
     p = ttk.LabelFrame(root, text="Paths")
     p.grid(row=2, column=0, sticky="ew", padx=10, pady=4)
@@ -792,7 +858,18 @@ def main():
     if os.name != "nt":
         print("This tool only works on Windows.")
         return 1
-    code = run_tui() if args.tui else run_gui()
+    if not args.tui:
+        vl.hide_own_console()      # GUI: no terminal window
+    try:
+        code = run_tui() if args.tui else run_gui()
+    except Exception:
+        tb = traceback.format_exc()
+        if args.tui:
+            print(tb)
+            code = 1
+        else:                      # under pythonw there is no console to print to
+            vl.show_error("VALORANT Launcher - config maker", tb)
+            return 1
     if args.tui:
         input("\nPress Enter to exit...")
     return code
