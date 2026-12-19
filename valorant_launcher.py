@@ -441,7 +441,10 @@ def set_monitor_id(text, key, monitor_id, eol):
 
 
 def patch_account(config_path, cfg, mode="fullscreen", window_pos=None):
-    """Patch one GameUserSettings.ini. Returns (changed, content).
+    """Patch one GameUserSettings.ini. Returns (changed, content, saved_default).
+    Before patching, an UNLOCKED file is saved as the default config
+    (GameUserSettings.ini.bak, what the Default launch restores): a file this launcher
+    patched is locked read-only, so an unlocked one is the game's own config.
     mode: "fullscreen" (exclusive, 0) or "windowed" (2).
     window_pos: (x, y) top-left of the window, windowed mode only."""
     windowed = mode == "windowed"
@@ -451,10 +454,15 @@ def patch_account(config_path, cfg, mode="fullscreen", window_pos=None):
         width, height = cfg["resolution_width"], cfg["resolution_height"]
     monitor_id, monitor_index = cfg["monitor_config_id"], cfg["monitor_index"]
 
+    was_locked = not os.stat(config_path).st_mode & stat.S_IWRITE
     set_file_readonly(config_path, False)
     try:
         with open(config_path, "r", encoding="utf-8", newline="") as f:
             original = f.read()
+
+        saved_default = not was_locked
+        if saved_default:
+            shutil.copy2(config_path, config_path + ".bak")
 
         eol = "\r\n" if "\r\n" in original else "\n"
         content = original
@@ -487,14 +495,11 @@ def patch_account(config_path, cfg, mode="fullscreen", window_pos=None):
 
         changed = content != original
         if changed:
-            backup = config_path + ".bak"
-            if not os.path.exists(backup):          # keep the very first original
-                shutil.copy2(config_path, backup)
             tmp = config_path + ".tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as f:
                 f.write(content)
             os.replace(tmp, config_path)
-        return changed, content
+        return changed, content, saved_default
     finally:
         if os.path.exists(config_path):
             set_file_readonly(config_path, True)   # lock so Valorant can't overwrite
@@ -518,8 +523,9 @@ def update_valorant_config(cfg, mode="fullscreen", window_pos=None):
             failed += 1
             continue
         try:
-            changed, content = patch_account(path, cfg, mode, window_pos)
-            log(f"  + {user_id[:8]}... {'(changes applied)' if changed else '(already correct)'}")
+            changed, content, saved_default = patch_account(path, cfg, mode, window_pos)
+            log(f"  + {user_id[:8]}... {'(changes applied)' if changed else '(already correct)'}"
+                f"{', default config saved' if saved_default else ''}")
             for line in content.splitlines():
                 if line.split("=")[0].strip() in verify_keys:
                     log(f"      {line.strip()}")
@@ -539,6 +545,33 @@ def update_valorant_config(cfg, mode="fullscreen", window_pos=None):
         log(f"  - Resolution {cfg['resolution_width']}x{cfg['resolution_height']}")
     log("  - Config files locked read-only (run with --unlock to undo)")
     return ok > 0
+
+
+def restore_original_configs(cfg):
+    """Unlock every account's GameUserSettings.ini and put the original back.
+    The default is GameUserSettings.ini.bak, saved from the unlocked config every time
+    a fullscreen / windowed launch patches the files. Without a .bak the file is only
+    unlocked. The files are left unlocked."""
+    config_dir = os.path.expandvars(cfg["valorant_config_dir"])
+    account_ids = get_account_ids(cfg)
+    if not account_ids:
+        log(f"  ! No accounts found in {config_dir}")
+    for user_id in account_ids:
+        path = os.path.join(config_dir, user_id, "WindowsClient", "GameUserSettings.ini")
+        if not os.path.exists(path):
+            log(f"  ! Config file not found: {path}")
+            continue
+        backup = path + ".bak"
+        try:
+            set_file_readonly(path, False)
+            if os.path.exists(backup):
+                shutil.copy2(backup, path)
+                set_file_readonly(path, False)
+                log(f"  + {user_id[:8]}... original restored")
+            else:
+                log(f"  + {user_id[:8]}... unlocked (no .bak, kept as is)")
+        except Exception as e:
+            log(f"  X Failed: {user_id[:8]}...: {e}")
 
 
 def unlock_all(cfg):
@@ -981,7 +1014,9 @@ def choose_mode():
     tk.Button(root, text="Fullscreen\n(disable monitors, set resolution)",
               command=lambda: pick("fullscreen"), **btn).pack(padx=24, pady=4)
     tk.Button(root, text="Windowed\n(enable monitors, restore resolution)",
-              command=lambda: pick("windowed"), **btn).pack(padx=24, pady=(4, 18))
+              command=lambda: pick("windowed"), **btn).pack(padx=24, pady=4)
+    tk.Button(root, text="Default\n(default config, monitors enabled)",
+              command=lambda: pick("default"), **btn).pack(padx=24, pady=(4, 18))
 
     root.bind("<Escape>", lambda e: root.destroy())
     root.update_idletasks()
@@ -1025,6 +1060,18 @@ def enable_disabled_monitors():
     else:
         log(f"X Failed to enable monitors: {result.stderr.strip()}")
     return False
+
+
+def monitors_disabled():
+    """True if any monitor is currently disabled (this check needs no admin rights)."""
+    result = run_powershell(
+        "(Get-PnpDevice -Class Monitor | Where-Object {$_.Status -eq 'Error'} | "
+        "Measure-Object).Count"
+    )
+    try:
+        return int(result.stdout.strip() or 0) > 0
+    except ValueError:
+        return False
 
 
 def enable_monitors_and_restore(cfg):
@@ -1082,6 +1129,39 @@ def task_enable_all():
         enable_disabled_monitors()
         return
     enable_monitors_and_restore(cfg)
+
+
+def task_launch_default():
+    """Launch with the game's own settings: no resolution or config patching.
+    Keeps the monitors enabled (enables them, and restores the resolution, only if they
+    were disabled), unlocks the config files and puts the default config back."""
+    cfg = load_config()
+    log("=== VALORANT Launcher (default settings) ===")
+    log()
+
+    if is_game_running():
+        die("VALORANT is already running.",
+            "Close it first - the restored settings would be overwritten when it exits.")
+    if not os.path.exists(cfg["riot_client_exe"]):
+        die(f"Riot Client not found at: {cfg['riot_client_exe']}",
+            "Please update 'riot_client_exe' in config.ini")
+
+    if monitors_disabled():
+        log("Monitors are disabled, enabling them...")
+        enable_monitors_and_restore(cfg)
+    else:
+        log("Monitors are enabled, leaving them and the resolution as they are")
+    log()
+
+    log("Unlocking the config files and restoring the default config...")
+    restore_original_configs(cfg)
+    log()
+
+    log("Launching VALORANT...")
+    if not launch_valorant(cfg):
+        die("Failed to launch VALORANT.", "See the messages above.")
+    log()
+    log("Done!")
 
 
 def task_launch(mode):
@@ -1180,8 +1260,9 @@ def main():
                         help="remove the read-only flag from all configured GameUserSettings.ini files and exit")
     parser.add_argument("--enable-all", action="store_true",
                         help="enable all monitors and restore the display's normal resolution, then exit")
-    parser.add_argument("--mode", choices=("fullscreen", "windowed"),
-                        help="skip the picker and launch in this mode")
+    parser.add_argument("--mode", choices=("fullscreen", "windowed", "default"),
+                        help="skip the picker and launch in this mode "
+                             "(default = default config, monitors kept enabled, no patching)")
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -1201,9 +1282,14 @@ def main():
             mode = args.mode or choose_mode()
             if mode is None:
                 return 0
-            # Both modes need admin (enabling/disabling monitors via Device Manager)
-            ensure_admin(args, [] if args.mode else ["--mode", mode])
-            code = run_task("VALORANT Launcher", lambda: task_launch(mode))
+            if mode == "default":
+                if monitors_disabled():      # enabling monitors needs admin; otherwise it doesn't
+                    ensure_admin(args, [] if args.mode else ["--mode", mode])
+                code = run_task("VALORANT Launcher", task_launch_default)
+            else:
+                # Fullscreen / windowed need admin (monitors via Device Manager)
+                ensure_admin(args, [] if args.mode else ["--mode", mode])
+                code = run_task("VALORANT Launcher", lambda: task_launch(mode))
     except LauncherError as e:
         show_error("VALORANT Launcher", error_text(e))
         code = 1

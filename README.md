@@ -15,16 +15,16 @@ Automates pre-launch setup for VALORANT: patches config files for all accounts, 
 
 ## Usage
 
-Right-click `run.ps1` > *Run with PowerShell* (or run `.\run.ps1`). It opens a small **GUI menu**; every entry starts through `pythonw`, so no terminal window is shown. The menu offers: launch fullscreen or windowed (one button each), **Enable all monitors + restore resolution**, the config maker (GUI), unlock the config files, and *Create desktop shortcut*.
+Open the app: right-click `run.ps1` > *Run with PowerShell*, or run `pythonw config_maker.py`. It is the main window: your settings (monitor, resolution, paths, accounts) and the buttons to start the game. No terminal window is shown.
 
-Starting a `.ps1` always opens PowerShell's console for a split second. For none at all, use the menu's **Create desktop shortcut** once and start the menu from that shortcut.
+- **Launch: Default** starts VALORANT with its own settings: it keeps the monitors enabled (if some are disabled it enables them and restores the resolution, which needs the UAC prompt; otherwise no prompt), unlocks the `GameUserSettings.ini` files, puts the default config back and launches. Resolution and `config.ini` are not touched. The default config is the `GameUserSettings.ini.bak` that every fullscreen / windowed launch saves from the *unlocked* config right before patching (a file the launcher patched is locked, so a locked one is never saved over the default). Without a `.bak` the files are only unlocked.
+- **Launch: Fullscreen / Windowed** saves the settings first, closes the window and starts the launcher, which asks for admin (UAC) and shows its own small progress window.
+- **Tools:** *Enable all monitors* (also restores the resolution), *Unlock config files*, *Open launcher.log* and *Create desktop shortcut*.
+- If the monitors are currently disabled the window still opens; use *Enable all monitors*, then *Detect again*.
 
-You can also skip the menu:
+Starting a `.ps1` always opens PowerShell's console for a split second. For none at all, click **Create desktop shortcut** once and start the app from that shortcut (it points straight at `pythonw`).
 
-```
-.\run.ps1 -Run fullscreen        # or: windowed, enable-all, config, unlock
-pythonw valorant_launcher.py     # asks fullscreen / windowed in a small window
-```
+Without the window: `.\run.ps1 -Run fullscreen` (or `windowed`, `default`, `enable-all`, `unlock`), or `pythonw valorant_launcher.py --mode fullscreen`. Running `valorant_launcher.py` with no mode shows a small fullscreen/windowed picker.
 
 The script will request UAC elevation if not already running as admin. Place `config.ini` in the same folder as the script.
 
@@ -48,20 +48,20 @@ Progress is shown in a small window that closes by itself when everything worked
 2. Sets the display back to its normal resolution if it isn't running it already (see `restore_resolution`, **native** by default)
 3. Patches `GameUserSettings.ini` for windowed mode, centered on the monitor, and launches Valorant
 
-**Enable all monitors** (`run.ps1` menu, `enable-all.ps1`, or `--enable-all`) does steps 1 and 2 on their own. The same enable + restore step also runs if a fullscreen launch fails after the monitors were disabled. Nothing is enabled while VALORANT is running.
+**Enable all monitors** (app button, `enable-all.ps1`, or `--enable-all`) does steps 1 and 2 on their own. The same enable + restore step also runs if a fullscreen launch fails after the monitors were disabled. Nothing is enabled while VALORANT is running.
 
 ---
 
 ## Config maker
 
-Instead of editing `config.ini` by hand:
+The main window above is the config maker. Instead of editing `config.ini` by hand:
 
 ```
-python config_maker.py          # GUI
+python config_maker.py          # GUI (the main window)
 python config_maker.py --tui    # terminal wizard
 ```
 
-Run it with your monitors **enabled** (use *Enable all monitors* in the `run.ps1` menu first if needed). Pick the monitor you play on and it fills in `monitor_index`, `monitor_config_id` and `monitor_device_id` (from Windows), lists the resolutions and refresh rates the driver offers, finds the Riot Client and your accounts. **Show example resolutions** lists ready-made resolutions that meet the 1.45 ratio and marks which ones your driver offers (double-click one to use it; in the terminal wizard type `?` at the resolution prompt). **How to add this resolution** gives step-by-step instructions (NVIDIA / AMD control panel, or CRU) for the selected monitor, with your exact numbers and a rough pixel-clock estimate; the tool does not change driver settings itself. **Restore when enabling** sets `restore_resolution` (native / off / a fixed resolution) and shows what *native* is for the selected monitor; in the terminal wizard it is the last display question. **Import from GameUserSettings.ini** copies the monitor ID, monitor index and resolution from an existing account config. The previous `config.ini` is kept as `config.ini.bak`, and optional keys you already had (`windowed_*`, `display_device`, `[timing]`) are preserved.
+Run it with your monitors **enabled** (use *Enable all monitors* button first if the monitors are disabled). Pick the monitor you play on and it fills in `monitor_index`, `monitor_config_id` and `monitor_device_id` (from Windows), lists the resolutions and refresh rates the driver offers, finds the Riot Client and your accounts. **Show example resolutions** lists ready-made resolutions that meet the 1.45 ratio and marks which ones your driver offers (double-click one to use it; in the terminal wizard type `?` at the resolution prompt). **How to add this resolution** gives step-by-step instructions (NVIDIA / AMD control panel, or CRU) for the selected monitor, with your exact numbers and a rough pixel-clock estimate; the tool does not change driver settings itself. **Restore when enabling** sets `restore_resolution` (native / off / a fixed resolution) and shows what *native* is for the selected monitor; in the terminal wizard it is the last display question. **Import from GameUserSettings.ini** copies the monitor ID, monitor index and resolution from an existing account config. The previous `config.ini` is kept as `config.ini.bak`, and optional keys you already had (`windowed_*`, `display_device`, `[timing]`) are preserved.
 
 ---
 

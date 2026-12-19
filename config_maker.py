@@ -1,7 +1,7 @@
-"""VALORANT Launcher - config maker.
+"""VALORANT Launcher - main window and config maker.
 
-    python config_maker.py          graphical version
-    python config_maker.py --tui    terminal wizard
+    pythonw config_maker.py         the app: settings + Launch buttons (no terminal)
+    python config_maker.py --tui    terminal wizard (settings only)
 
 Pick your monitor and everything else is detected: display device, monitor IDs
 (from Windows), available resolutions / refresh rates (from the driver), the
@@ -22,6 +22,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import traceback
 
@@ -88,7 +89,15 @@ def detect_monitors():
     return found
 
 
+def offline_monitor():
+    """Stand-in when no display is attached (e.g. the monitors are disabled)."""
+    return {"primary": False, "gpu": "", "device": "", "config_id": "", "code": "",
+            "name": "", "rect": None, "modes": set(), "index": 0}
+
+
 def monitor_label(m):
+    if not m["device"]:
+        return "No displays detected (monitors disabled?)"
     rect = m["rect"]
     size = f"{rect[2]}x{rect[3]}" if rect else "?"
     return (f"{m['index']}: {m['device']}  {size}  [{m['code'] or 'unknown'}]"
@@ -213,6 +222,34 @@ def set_restore(extras, value):
         extras.pop("restore_resolution", None)
     else:
         extras["restore_resolution"] = value
+
+
+LAUNCHER_PY = os.path.join(vl.SCRIPT_DIR, "valorant_launcher.py")
+
+
+def start_launcher(args):
+    """Start valorant_launcher.py without a console window (it asks for admin itself)."""
+    subprocess.Popen([vl.gui_python(), LAUNCHER_PY] + list(args),
+                     cwd=vl.SCRIPT_DIR, creationflags=vl.CREATE_NO_WINDOW)
+
+
+def create_desktop_shortcut():
+    """Desktop shortcut that opens this app through pythonw (no terminal at all).
+    Returns (ok, text)."""
+    def q(x):
+        return "'" + x.replace("'", "''") + "'"
+    target = vl.gui_python()
+    arguments = '"' + os.path.abspath(__file__) + '"'
+    script = ("$d = [Environment]::GetFolderPath('Desktop'); "
+              "$l = Join-Path $d 'VALORANT Launcher.lnk'; "
+              "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($l); "
+              f"$s.TargetPath = {q(target)}; $s.Arguments = {q(arguments)}; "
+              f"$s.WorkingDirectory = {q(vl.SCRIPT_DIR)}; "
+              "$s.Description = 'VALORANT launcher'; $s.Save(); Write-Output $l")
+    result = vl.run_powershell(script)
+    if result.returncode == 0:
+        return True, result.stdout.strip()
+    return False, result.stderr.strip() or "PowerShell failed"
 
 
 _pnp_cache = {}
@@ -422,7 +459,7 @@ def ask_yes(prompt, default=True):
 def run_tui():
     monitors = detect_monitors()
     if not monitors:
-        print("X No displays found. If your monitors are disabled, use \"Enable all monitors\" in run.ps1 first.")
+        print("X No displays found. If your monitors are disabled, use the \"Enable all monitors\" button in the GUI first.")
         return 1
     ex = load_existing()
     config_dir = ex["valorant_config_dir"] or DEFAULT_CONFIG_DIR
@@ -547,18 +584,11 @@ def run_gui():
     except Exception:
         pass
 
-    monitors = detect_monitors()
+    monitors = detect_monitors()      # may be empty while the monitors are disabled
     ex = load_existing()
-    if not monitors:
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror("No displays found",
-                             "No attached displays were found.\n"
-                             "If your monitors are disabled, use 'Enable all monitors' in run.ps1 first.")
-        return 1
 
     root = tk.Tk()
-    root.title("VALORANT Launcher - config maker")
+    root.title("VALORANT Launcher")
     root.resizable(False, False)
     pad = {"padx": 8, "pady": 3}
 
@@ -574,7 +604,7 @@ def run_gui():
     rate_note = tk.StringVar()
     restore_var = tk.StringVar(value=ex["extras"].get("restore_resolution", "native"))
     restore_note = tk.StringVar()
-    state = {"mon": monitors[0], "accounts": scan_accounts(var["valorant_config_dir"].get())}
+    state = {"mon": monitors[0] if monitors else offline_monitor(), "accounts": scan_accounts(var["valorant_config_dir"].get())}
 
     def current_ints():
         try:
@@ -596,7 +626,7 @@ def run_gui():
     def select_monitor(mon, keep_ids=False):
         state["mon"] = mon
         mon_var.set(monitor_label(mon))
-        if not keep_ids:
+        if not keep_ids and mon["device"]:
             root.config(cursor="watch")
             root.update_idletasks()
             for k, val in monitor_fields(mon).items():
@@ -617,7 +647,9 @@ def run_gui():
         refresh_restore_note()
 
     def on_monitor_pick(_=None):
-        select_monitor(monitors[mon_box.current()])
+        idx = mon_box.current()
+        if 0 <= idx < len(monitors):
+            select_monitor(monitors[idx])
 
     def on_res_pick(_=None):
         w, h = res_var.get().split("x")
@@ -705,13 +737,26 @@ def run_gui():
         status.set(f"Imported from account {acct['id'][:8]}... "
                    + (f"(matches {mon['device']})." if mon else "(no connected monitor matched its ID)."))
 
+    def pick_start_monitor():
+        """The monitor from the current settings, else from GameUserSettings, else the first."""
+        cfg_id = var["monitor_config_id"].get().strip()
+        gus = state["accounts"][0]["settings"] if state["accounts"] else {}
+        found = (match_monitor(monitors, {"DefaultMonitorDeviceID": cfg_id,
+                                          "DefaultMonitorIndex": var["monitor_index"].get()})
+                 if cfg_id else None) or match_monitor(monitors, gus) or monitors[0]
+        return found, bool(cfg_id)
+
     def detect_again():
         nonlocal monitors
         monitors = detect_monitors()
+        mon_box["values"] = [monitor_label(m) for m in monitors]
         if monitors:
-            mon_box["values"] = [monitor_label(m) for m in monitors]
-            select_monitor(monitors[0])
+            mon, keep = pick_start_monitor()
+            select_monitor(mon, keep_ids=keep)
             status.set(f"Found {len(monitors)} display(s).")
+        else:
+            select_monitor(offline_monitor(), keep_ids=True)
+            status.set("No displays found. Enable the monitors first, then Detect again.")
 
     def browse_riot():
         path = filedialog.askopenfilename(title="RiotClientServices.exe",
@@ -738,30 +783,86 @@ def run_gui():
                 acct_list.selection_set(n)
         toggle_accounts()
 
-    def save():
+    def do_save(quiet=False):
+        """Validate and write config.ini. quiet = used before launching (no dialogs on success,
+        warnings don't block). Returns True if the config is saved / up to date."""
         v = {k: var[k].get().strip() for k in BASE_FIELDS}
         v["extras"] = dict(ex["extras"])
         set_restore(v["extras"], restore_var.get())
-        if pin_device.get():
-            v["extras"]["display_device"] = state["mon"]["device"]
-        else:
+        if not pin_device.get():
             v["extras"].pop("display_device", None)
+        elif state["mon"]["device"]:
+            v["extras"]["display_device"] = state["mon"]["device"]
         v["timing"] = ex["timing"]
         v["user_ids"] = [] if all_accounts.get() else [
             state["accounts"][i]["id"] for i in acct_list.curselection()]
         errors, warnings = validate(v)
         if errors:
-            messagebox.showerror("Cannot save", "\n".join(errors))
-            return
-        if warnings and not messagebox.askyesno("Warnings", "\n".join(warnings) + "\n\nSave anyway?"):
-            return
+            messagebox.showerror("Cannot launch" if quiet else "Cannot save", "\n".join(errors))
+            return False
+        if warnings and not quiet and not messagebox.askyesno(
+                "Warnings", "\n".join(warnings) + "\n\nSave anyway?"):
+            return False
         changed = save_config(build_config_text(v))
         status.set(f"Saved {CONFIG_FILE}" if changed else "config.ini was already up to date.")
-        messagebox.showinfo("Saved", status.get())
+        if not quiet:
+            messagebox.showinfo("Saved", status.get())
+        return True
+
+    def save():
+        do_save()
+
+    # ---- launch / tools (these run valorant_launcher.py as a separate hidden process)
+    def launch(mode):
+        # "default" changes nothing, so config.ini is not even rewritten
+        if mode != "default" and not do_save(quiet=True):
+            return
+        try:
+            start_launcher(["--mode", mode])
+        except OSError as e:
+            messagebox.showerror("Cannot launch", str(e))
+            return
+        root.destroy()          # the launcher takes over; nothing stays running
+
+    def run_tool(args, message):
+        try:
+            start_launcher(args)
+            status.set(message)
+        except OSError as e:
+            messagebox.showerror("Cannot start", str(e))
+
+    def enable_all():
+        run_tool(["--enable-all"], "Enabling monitors... click 'Detect again' when it is done.")
+
+    def unlock_files():
+        run_tool(["--unlock"], "Unlocking GameUserSettings.ini files...")
+
+    def open_log():
+        if os.path.isfile(vl.LOG_FILE):
+            os.startfile(vl.LOG_FILE)
+        else:
+            status.set("No launcher.log yet (it is created on the first launch).")
+
+    def make_shortcut():
+        ok, text = create_desktop_shortcut()
+        if ok:
+            messagebox.showinfo("Shortcut created", text)
+        else:
+            messagebox.showerror("Could not create the shortcut", text)
 
     # ---- layout
+    launch_frame = ttk.LabelFrame(root, text="Launch VALORANT (fullscreen / windowed save the settings below first)")
+    launch_frame.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+    launch_frame.columnconfigure((0, 1, 2), weight=1)
+    ttk.Button(launch_frame, text="Fullscreen\n(disable monitors,\nset resolution)", width=24,
+               command=lambda: launch("fullscreen")).grid(row=0, column=0, padx=6, pady=8, ipady=6)
+    ttk.Button(launch_frame, text="Windowed\n(enable monitors,\nrestore resolution)", width=24,
+               command=lambda: launch("windowed")).grid(row=0, column=1, padx=6, pady=8, ipady=6)
+    ttk.Button(launch_frame, text="Default\n(default config,\nmonitors enabled)", width=24,
+               command=lambda: launch("default")).grid(row=0, column=2, padx=6, pady=8, ipady=6)
+
     f = ttk.LabelFrame(root, text="Monitor")
-    f.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+    f.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
     mon_box = ttk.Combobox(f, textvariable=mon_var, state="readonly", width=62,
                            values=[monitor_label(m) for m in monitors])
     mon_box.grid(row=0, column=0, columnspan=2, **pad)
@@ -780,7 +881,7 @@ def run_gui():
         row=5, column=0, columnspan=3, sticky="w", **pad)
 
     g = ttk.LabelFrame(root, text="Resolution")
-    g.grid(row=1, column=0, sticky="ew", padx=10, pady=4)
+    g.grid(row=2, column=0, sticky="ew", padx=10, pady=4)
     ttk.Label(g, text="Offered by driver").grid(row=0, column=0, sticky="w", **pad)
     res_box = ttk.Combobox(g, textvariable=res_var, state="readonly", width=14)
     res_box.grid(row=0, column=1, sticky="w", **pad)
@@ -812,7 +913,7 @@ def run_gui():
     restore_var.trace_add("write", refresh_restore_note)
 
     p = ttk.LabelFrame(root, text="Paths")
-    p.grid(row=2, column=0, sticky="ew", padx=10, pady=4)
+    p.grid(row=3, column=0, sticky="ew", padx=10, pady=4)
     ttk.Label(p, text="Riot Client").grid(row=0, column=0, sticky="w", **pad)
     ttk.Entry(p, textvariable=var["riot_client_exe"], width=50).grid(row=0, column=1, **pad)
     ttk.Button(p, text="Browse", command=browse_riot).grid(row=0, column=2, **pad)
@@ -823,15 +924,25 @@ def run_gui():
     cfg_entry.bind("<FocusOut>", rescan_accounts)
 
     a = ttk.LabelFrame(root, text="Accounts")
-    a.grid(row=3, column=0, sticky="ew", padx=10, pady=4)
+    a.grid(row=4, column=0, sticky="ew", padx=10, pady=4)
     ttk.Checkbutton(a, text="Patch all accounts automatically (user_ids = auto)",
                     variable=all_accounts, command=toggle_accounts).grid(
         row=0, column=0, sticky="w", **pad)
     acct_list = tk.Listbox(a, selectmode=tk.EXTENDED, height=5, width=60, exportselection=False)
     acct_list.grid(row=1, column=0, **pad)
 
+    tools = ttk.LabelFrame(root, text="Tools")
+    tools.grid(row=5, column=0, sticky="ew", padx=10, pady=4)
+    for n, (text, cmd) in enumerate((("Enable all monitors", enable_all),
+                                     ("Unlock config files", unlock_files),
+                                     ("Open launcher.log", open_log),
+                                     ("Create desktop shortcut", make_shortcut))):
+        ttk.Button(tools, text=text, command=cmd).grid(row=n // 3, column=n % 3,
+                                                       sticky="ew", padx=6, pady=4)
+    tools.columnconfigure((0, 1, 2), weight=1)
+
     bottom = ttk.Frame(root)
-    bottom.grid(row=4, column=0, sticky="ew", padx=10, pady=(4, 10))
+    bottom.grid(row=6, column=0, sticky="ew", padx=10, pady=(4, 10))
     ttk.Label(bottom, textvariable=status, foreground="#555").pack(side="left")
     ttk.Button(bottom, text="Save config.ini", command=save).pack(side="right")
     ttk.Button(bottom, text="Close", command=root.destroy).pack(side="right", padx=6)
@@ -839,11 +950,15 @@ def run_gui():
     # ---- initial state: monitor from the existing config, else GameUserSettings, else primary
     rescan_accounts()
     gus = state["accounts"][0]["settings"] if state["accounts"] else {}
-    start = (match_monitor(monitors, {"DefaultMonitorDeviceID": ex["monitor_config_id"],
-                                      "DefaultMonitorIndex": ex["monitor_index"]})
-             if ex["monitor_config_id"] else None) or match_monitor(monitors, gus) or monitors[0]
-    select_monitor(start, keep_ids=bool(ex["monitor_config_id"]))
-    if not ex["monitor_config_id"] and gus.get("ResolutionSizeX"):
+    if monitors:
+        start = (match_monitor(monitors, {"DefaultMonitorDeviceID": ex["monitor_config_id"],
+                                          "DefaultMonitorIndex": ex["monitor_index"]})
+                 if ex["monitor_config_id"] else None) or match_monitor(monitors, gus) or monitors[0]
+        select_monitor(start, keep_ids=bool(ex["monitor_config_id"]))
+    else:
+        select_monitor(state["mon"], keep_ids=True)
+        status.set("No displays found (monitors disabled?). Use 'Enable all monitors', then 'Detect again'.")
+    if monitors and not ex["monitor_config_id"] and gus.get("ResolutionSizeX"):
         status.set("Tip: 'Import from GameUserSettings.ini' fills in the rest from your game config.")
     root.mainloop()
     return 0
